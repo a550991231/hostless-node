@@ -57,10 +57,10 @@ cat > $NODE_DIR/sing-box.json <<EOF
     {
       "type": "vless",
       "tag": "in-vless-ws",
-      "listen": "127.0.0.1:${NODE_PORT}",
-      "network": "ws",
-      "ws": { "path": "${VPATH}", "headers": { "Host": "${VHOST}" } },
-      "users": [ { "user": "${VUUID}" } ]
+      "listen": "0.0.0.0",
+      "listen_port": ${NODE_PORT},
+      "transport": { "type": "ws", "path": "${VPATH}" },
+      "users": [ { "uuid": "${VUUID}" } ]
     }
   ],
   "outbounds": [ { "type": "direct", "tag": "direct" } ]

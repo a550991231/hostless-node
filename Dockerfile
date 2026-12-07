@@ -16,7 +16,7 @@ RUN apk add --no-cache curl unzip ca-certificates busybox-extras \
  && rm -f /tmp/agent.zip \
  # --- sing-box (pinned; alpine is musl) ---
  && curl -fsSL --max-time 180 "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-linux-${A}-musl.tar.gz" -o /tmp/sb.tar.gz \
- && tar -xzf /tmp/sb.tar.gz -C /tmp && mv /tmp/sing-box /opt/node/sing-box \
+ && tar -xzf /tmp/sb.tar.gz -C /tmp && mv /tmp/sing-box-*/sing-box /opt/node/sing-box \
  && chmod 0755 /opt/node/sing-box && rm -f /tmp/sb.tar.gz \
  # --- cloudflared (latest) ---
  && curl -fsSL --max-time 180 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${A}" -o /opt/node/cloudflared \
