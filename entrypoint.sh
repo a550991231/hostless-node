@@ -1,24 +1,52 @@
 #!/bin/sh
-# Hostless node stack:
-#   1. Nezha v2 agent      (probe, outbound gRPC to panel)
-#   2. sing-box vless-WS   (node, listens 127.0.0.1:8001)
-#   3. cloudflared         (named tunnel token, or quick tunnel fallback)
-#   4. busybox httpd       (platform health + /sub link on $PORT, PID 1)
+# Hostless node stack (runtime-download flavour):
+#   1. Nezha v2 agent   (probe, outbound gRPC)
+#   2. sing-box vless-WS (node on :8001)
+#   3. cloudflared      (named tunnel token; quick tunnel fallback)
+#   4. busybox httpd    on $PORT: /health /sub /diag
 set -u
 
 NODE_DIR=/opt/node
 WWW=$NODE_DIR/www
 NODE_PORT="${NODE_PORT:-8001}"
+DIAG=$WWW/diag
+
+mkdir -p $WWW
+
+# --- pick arch ---
+case "$(uname -m)" in
+    aarch64|arm64) A=arm64 ;;
+    *)             A=amd64 ;;
+esac
+
+dl() {  # dl <output> <url>
+    [ -s "$1" ] && return 0
+    echo "[dl] $2" >> $DIAG
+    if curl -fsSL --max-time 240 -o "$1.part" "$2"; then
+        mv "$1.part" "$1"; chmod 0755 "$1"; echo "[dl] ok $(basename "$1")" >> $DIAG
+    else
+        echo "[dl] FAIL $(basename "$1") rc=$?" >> $DIAG
+        rm -f "$1.part"
+    fi
+}
+
+: > $DIAG
+# --- binaries (runtime download; build stays tiny) ---
+if [ ! -x $NODE_DIR/nezha-agent ]; then
+    dl /tmp/agent.zip "https://github.com/nezhahq/agent/releases/download/v2.4.0/nezha-agent_linux_${A}.zip"
+    if [ -s /tmp/agent.zip ]; then unzip -qo /tmp/agent.zip -d $NODE_DIR && chmod 0755 $NODE_DIR/nezha-agent; fi
+fi
+if [ ! -x $NODE_DIR/sing-box ]; then
+    dl /tmp/sb.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-linux-${A}-musl.tar.gz"
+    if [ -s /tmp/sb.tar.gz ]; then tar -xzf /tmp/sb.tar.gz -C /tmp && mv /tmp/sing-box-*/sing-box $NODE_DIR/sing-box && chmod 0755 $NODE_DIR/sing-box; fi
+fi
+dl $NODE_DIR/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${A}"
 
 # ---------- 1. Nezha agent ----------
 SERVER="${NZ_SERVER:-}"
 SECRET="${NZ_CLIENT_SECRET:-}"
-if [ -n "$SERVER" ] && [ -n "$SECRET" ]; then
-    case "$SERVER" in
-        *:*) S="$SERVER" ;;
-        *)   S="${SERVER}:443" ;;
-    esac
-    # Stable instance id: same secret => same machine row across rebuilds
+if [ -n "$SERVER" ] && [ -n "$SECRET" ] && [ -x $NODE_DIR/nezha-agent ]; then
+    case "$SERVER" in *:*) S="$SERVER" ;; *) S="${SERVER}:443" ;; esac
     U="${NZ_UUID:-$(printf '%s' "$SECRET" | sha256sum | awk '{h=$1; printf "%s-%s-4%s-a%s-%s", substr(h,1,8), substr(h,9,4), substr(h,13,3), substr(h,16,3), substr(h,19,12)}')}"
     cat > $NODE_DIR/nezha.yml <<EOF
 client_secret: ${SECRET}
@@ -33,92 +61,61 @@ tls: true
 uuid: ${U}
 EOF
     chmod 0600 $NODE_DIR/nezha.yml
-    (
-        unset NZ_SERVER NZ_CLIENT_SECRET NZ_TLS NZ_UUID
-        while true; do
-            echo "[nezha] agent start ($S / $U)"
-            $NODE_DIR/nezha-agent -c $NODE_DIR/nezha.yml >> $NODE_DIR/nezha.log 2>&1
-            echo "[nezha] agent exited, retry in 30s"
-            sleep 30
-        done
-    ) &
+    ( while true; do
+        echo "[nezha] start ($S / $U)" >> $DIAG
+        $NODE_DIR/nezha-agent -c $NODE_DIR/nezha.yml >> $NODE_DIR/nezha.log 2>&1
+        sleep 30
+      done ) &
 else
-    echo "[nezha] NZ_SERVER / NZ_CLIENT_SECRET missing, probe disabled"
+    echo "[nezha] disabled (binary or env missing)" >> $DIAG
 fi
 
-# ---------- 2. sing-box vless-WS ----------
+# ---------- 2. sing-box ----------
 VUUID="${VLESS_UUID:-b1920360-8063-4876-bc5b-e290eca67105}"
 VHOST="${VLESS_HOST:-hostless-nicebtpp.btppone.hidns.vip}"
 VPATH="${VLESS_PATH:-/vless-hostless}"
-cat > $NODE_DIR/sing-box.json <<EOF
+LINK="vless://${VUUID}@${VHOST}:443/?type=ws&security=tls&sni=${VHOST}&path=$(printf '%s' "$VPATH" | sed 's|/|%2F|g')"
+printf '%s\n' "$LINK" > $WWW/sub
+printf 'ok\n' > $WWW/health
+printf 'probe+node stack\nnode: %s\n' "$LINK" > $WWW/index.html
+
+if [ -x $NODE_DIR/sing-box ]; then
+    cat > $NODE_DIR/sing-box.json <<EOF
 {
   "log": { "level": "info" },
-  "inbounds": [
-    {
-      "type": "vless",
-      "tag": "in-vless-ws",
-      "listen": "0.0.0.0",
-      "listen_port": ${NODE_PORT},
+  "inbounds": [ { "type": "vless", "tag": "in-vless-ws", "listen": "0.0.0.0", "listen_port": ${NODE_PORT},
       "transport": { "type": "ws", "path": "${VPATH}" },
-      "users": [ { "uuid": "${VUUID}" } ]
-    }
-  ],
+      "users": [ { "uuid": "${VUUID}" } ] } ],
   "outbounds": [ { "type": "direct", "tag": "direct" } ]
 }
 EOF
-(
-    while true; do
-        echo "[sing-box] start (vless-WS 127.0.0.1:${NODE_PORT} ${VPATH})"
+    ( while true; do
+        echo "[sing-box] start :${NODE_PORT} ${VPATH}" >> $DIAG
         $NODE_DIR/sing-box run -c $NODE_DIR/sing-box.json >> $NODE_DIR/sing-box.log 2>&1
-        echo "[sing-box] exited, retry in 10s"
+        echo "[sing-box] exited, retry 10s" >> $DIAG
         sleep 10
-    done
-) &
-
-# ---------- 3. cloudflared ----------
-if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
-    (
-        while true; do
-            echo "[cf] named tunnel start"
-            $NODE_DIR/cloudflared tunnel --no-autoupdate --edge-ip-version auto --token "$CF_TUNNEL_TOKEN" >> $NODE_DIR/cloudflared.log 2>&1
-            echo "[cf] tunnel exited, retry in 10s"
-            sleep 10
-        done
-    ) &
-    TUNNEL_URL="https://${VHOST}"
+      done ) &
 else
-    (
-        while true; do
-            echo "[cf] quick tunnel start"
-            $NODE_DIR/cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${NODE_PORT}" >> $NODE_DIR/cloudflared.log 2>&1 &
-            CF_PID=$!
-            # wait for the ephemeral URL to appear in the log
-            for i in $(seq 1 30); do
-                URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' $NODE_DIR/cloudflared.log | tail -1)
-                [ -n "$URL" ] && break
-                sleep 2
-            done
-            [ -z "$URL" ] && { echo "[cf] no quick tunnel URL, restarting"; kill $CF_PID 2>/dev/null; sleep 5; }
-            echo "[cf] quick tunnel: $URL"
-            wait $CF_PID
-            sleep 10
-        done
-    ) &
-    TUNNEL_URL="(quick tunnel; see /sub)"
+    echo "[sing-box] binary missing" >> $DIAG
 fi
 
-# ---------- 4. static www (health + link) ----------
-mkdir -p $WWW
-echo "ok" > $WWW/health
-VP_ENC=$(printf '%s' "$VPATH" | sed 's|/|%2F|g')
-LINK="vless://${VUUID}@${VHOST}:443/?type=ws&security=tls&sni=${VHOST}&path=${VP_ENC}"
-printf '%s\n' "$LINK" > $WWW/sub
-cat > $WWW/index.html <<EOF
-ok: probe+node stack
-node: ${LINK}
-EOF
+# ---------- 3. cloudflared ----------
+if [ -x $NODE_DIR/cloudflared ]; then
+    if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
+        ( while true; do
+            echo "[cf] named tunnel start" >> $DIAG
+            $NODE_DIR/cloudflared tunnel --no-autoupdate --edge-ip-version auto --token "$CF_TUNNEL_TOKEN" >> $NODE_DIR/cloudflared.log 2>&1
+            echo "[cf] exit, retry 10s" >> $DIAG
+            sleep 10
+          done ) &
+    else
+        echo "[cf] no CF_TUNNEL_TOKEN" >> $DIAG
+    fi
+else
+    echo "[cf] binary missing" >> $DIAG
+fi
 
-# ---------- 5. PID 1: health responder on $PORT ----------
+# ---------- 4. PID1: httpd ----------
 P="${PORT:-80}"
-echo "[main] health responder on 0.0.0.0:${P}"
+echo "[main] httpd on 0.0.0.0:${P}" >> $DIAG
 exec httpd -f -p "0.0.0.0:${P}" -h $WWW
