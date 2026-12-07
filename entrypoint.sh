@@ -52,17 +52,15 @@ VHOST="${VLESS_HOST:-hostless-nicebtpp.btppone.hidns.vip}"
 VPATH="${VLESS_PATH:-/vless-hostless}"
 cat > $NODE_DIR/sing-box.json <<EOF
 {
-  "log": { "level": "warn" },
+  "log": { "level": "info" },
   "inbounds": [
     {
       "type": "vless",
       "tag": "in-vless-ws",
       "listen": "127.0.0.1:${NODE_PORT}",
-      "settings": { "clients": [ { "id": "${VUUID}" } ], "decryption": "none" },
-      "streamSettings": {
-        "network": "ws",
-        "ws": { "path": "${VPATH}", "headers": { "Host": "${VHOST}" } }
-      }
+      "network": "ws",
+      "ws": { "path": "${VPATH}", "headers": { "Host": "${VHOST}" } },
+      "users": [ { "user": "${VUUID}" } ]
     }
   ],
   "outbounds": [ { "type": "direct", "tag": "direct" } ]
