@@ -104,7 +104,7 @@ if [ -x $NODE_DIR/cloudflared ]; then
     if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
         ( while true; do
             echo "[cf] named tunnel start" >> $DIAG
-            $NODE_DIR/cloudflared tunnel --no-autoupdate --edge-ip-version auto --token "$CF_TUNNEL_TOKEN" >> $NODE_DIR/cloudflared.log 2>&1
+            $NODE_DIR/cloudflared tunnel --no-autoupdate --edge-ip-version auto run --token "$CF_TUNNEL_TOKEN" >> $NODE_DIR/cloudflared.log 2>&1
             echo "[cf] exit, retry 10s" >> $DIAG
             sleep 10
           done ) &
