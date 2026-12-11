@@ -6,7 +6,7 @@
 #   4. busybox httpd    on $PORT: /health /sub /diag
 set -u
 
-NODE_DIR=/opt/node
+NODE_DIR=/tmp/node
 WWW=$NODE_DIR/www
 NODE_PORT="${NODE_PORT:-8001}"
 DIAG=$WWW/diag
